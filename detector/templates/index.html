@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Git Commit Forensics</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        :root {
+            --bg: #0d1117; --surface: #161b22; --surface2: #21262d;
+            --border: #30363d; --text: #e6edf3; --text2: #8b949e;
+            --red: #f85149; --yellow: #d29922; --green: #3fb950;
+            --blue: #58a6ff; --purple: #bc8cff;
+        }
+        body { font-family: 'Inter', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+        .container { max-width: 1200px; margin: 0 auto; padding: 24px; }
+
+        /* Header */
+        .header { text-align: center; padding: 40px 0 30px; }
+        .header h1 { font-size: 2rem; background: linear-gradient(135deg, var(--blue), var(--purple)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        .header p { color: var(--text2); margin-top: 8px; }
+
+        /* Input */
+        .input-section { display: flex; gap: 12px; max-width: 700px; margin: 0 auto 32px; }
+        .input-section input {
+            flex: 1; padding: 14px 18px; background: var(--surface); border: 1px solid var(--border);
+            border-radius: 10px; color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 14px;
+        }
+        .input-section input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(88,166,255,.15); }
+        .input-section button {
+            padding: 14px 28px; background: linear-gradient(135deg, var(--blue), var(--purple)); border: none;
+            border-radius: 10px; color: #fff; font-weight: 600; cursor: pointer; white-space: nowrap; transition: .2s;
+        }
+        .input-section button:hover { transform: translateY(-1px); box-shadow: 0 4px 20px rgba(88,166,255,.3); }
+        .input-section button:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+
+        /* Cards */
+        .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px; margin-bottom: 20px; }
+        .card h2 { font-size: 1.1rem; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+
+        /* Verdict */
+        .verdict { text-align: center; padding: 32px; }
+        .verdict-score { font-size: 4rem; font-weight: 700; }
+        .verdict-label { font-size: 1.5rem; font-weight: 600; margin: 8px 0; }
+        .verdict-desc { color: var(--text2); }
+        .verdict.red .verdict-score { color: var(--red); }
+        .verdict.yellow .verdict-score { color: var(--yellow); }
+        .verdict.green .verdict-score { color: var(--green); }
+
+        /* Score bars */
+        .score-bar { margin: 10px 0; }
+        .score-bar-label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+        .score-bar-track { height: 8px; background: var(--surface2); border-radius: 4px; overflow: hidden; }
+        .score-bar-fill { height: 100%; border-radius: 4px; transition: width .6s ease; }
+
+        /* Findings */
+        .finding { padding: 10px 14px; background: var(--surface2); border-radius: 8px; margin: 6px 0; font-size: 14px; border-left: 3px solid var(--border); }
+
+        /* Table */
+        .table-wrap { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th { text-align: left; padding: 10px 12px; border-bottom: 2px solid var(--border); color: var(--text2); font-weight: 500; position: sticky; top: 0; background: var(--surface); }
+        td { padding: 10px 12px; border-bottom: 1px solid var(--border); font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+        tr:hover td { background: var(--surface2); }
+        .flag-tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; background: rgba(248,81,73,.15); color: var(--red); margin: 2px; }
+
+        /* Charts */
+        .chart-row { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        .bar-chart { display: flex; align-items: flex-end; gap: 4px; height: 120px; padding-top: 8px; }
+        .bar-col { display: flex; flex-direction: column; align-items: center; flex: 1; height: 100%; justify-content: flex-end; }
+        .bar { width: 100%; min-width: 12px; background: linear-gradient(to top, var(--blue), var(--purple)); border-radius: 3px 3px 0 0; transition: height .4s ease; }
+        .bar-label { font-size: 10px; color: var(--text2); margin-top: 4px; }
+
+        /* Loading */
+        .loading { display: none; text-align: center; padding: 60px; }
+        .spinner { width: 40px; height: 40px; border: 3px solid var(--border); border-top-color: var(--blue); border-radius: 50%; animation: spin .8s linear infinite; margin: 0 auto 16px; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        .hidden { display: none; }
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        @media (max-width: 768px) { .grid-2, .chart-row { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="header">
+        <h1>🔍 Git Commit Forensics</h1>
+        <p>Sahte commit geçmişi tespit paneli</p>
+    </div>
+
+    <div class="input-section">
+        <input type="text" id="repoPath" placeholder="/path/to/git/repo" />
+        <button id="analyzeBtn" onclick="analyze()">Analiz Et</button>
+    </div>
+
+    <div class="loading" id="loading"><div class="spinner"></div><p>Analiz ediliyor...</p></div>
+
+    <div id="results" class="hidden">
+        <!-- Verdict -->
+        <div class="card verdict" id="verdictCard">
+            <div class="verdict-score" id="verdictScore"></div>
+            <div class="verdict-label" id="verdictLabel"></div>
+            <div class="verdict-desc" id="verdictDesc"></div>
+            <p style="color:var(--text2);margin-top:12px;font-size:13px" id="repoInfo"></p>
+        </div>
+
+        <!-- Score Breakdown + Findings -->
+        <div class="grid-2">
+            <div class="card">
+                <h2>📊 Katman Puanları</h2>
+                <div id="scoreBreakdown"></div>
+            </div>
+            <div class="card">
+                <h2>🚩 Bulgular</h2>
+                <div id="findings"></div>
+            </div>
+        </div>
+
+        <!-- Charts -->
+        <div class="chart-row">
+            <div class="card">
+                <h2>🕐 Saat Dağılımı</h2>
+                <div class="bar-chart" id="hourChart"></div>
+            </div>
+            <div class="card">
+                <h2>📅 Gün Dağılımı</h2>
+                <div class="bar-chart" id="dayChart"></div>
+            </div>
+        </div>
+
+        <!-- Interval Stats -->
+        <div class="card" id="intervalCard">
+            <h2>⏱️ Commit Aralığı İstatistikleri</h2>
+            <div id="intervalStats"></div>
+        </div>
+
+        <!-- Commit Table -->
+        <div class="card">
+            <h2>📋 Commit Detayları (<span id="commitCount"></span>)</h2>
+            <div class="table-wrap">
+                <table>
+                    <thead><tr>
+                        <th>Hash</th><th>Tarih</th><th>Mesaj</th><th>AD-CD Fark</th><th>GPG</th><th>Değişiklik</th><th>Bayraklar</th>
+                    </tr></thead>
+                    <tbody id="commitTable"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Reflog -->
+        <div class="card">
+            <h2>📜 Reflog Analizi</h2>
+            <div id="reflogInfo"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+async function analyze() {
+    const path = document.getElementById('repoPath').value.trim();
+    if (!path) return;
+    const btn = document.getElementById('analyzeBtn');
+    btn.disabled = true;
+    document.getElementById('loading').style.display = 'block';
+    document.getElementById('results').classList.add('hidden');
+
+    try {
+        const res = await fetch('/analyze', {
+            method: 'POST', headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({repo_path: path})
+        });
+        const data = await res.json();
+        if (data.error) { alert(data.error); return; }
+        renderResults(data);
+    } catch(e) { alert('Hata: ' + e.message); }
+    finally { btn.disabled = false; document.getElementById('loading').style.display = 'none'; }
+}
+
+function renderResults(d) {
+    document.getElementById('results').classList.remove('hidden');
+    const o = d.overall;
+
+    // Verdict
+    const vc = document.getElementById('verdictCard');
+    vc.className = 'card verdict ' + o.verdict_color;
+    document.getElementById('verdictScore').textContent = o.total_score;
+    document.getElementById('verdictLabel').textContent = o.verdict_emoji + ' ' + o.verdict;
+    document.getElementById('verdictDesc').textContent = o.verdict_desc;
+    document.getElementById('repoInfo').textContent =
+        `${d.total_commits} commit | ${d.date_range.first.slice(0,10)} → ${d.date_range.last.slice(0,10)}`;
+
+    // Score breakdown
+    const layers = [
+        {key:'timestamp', label:'Zaman Damgası', color:'var(--red)'},
+        {key:'identity', label:'Kimlik Doğrulama', color:'var(--yellow)'},
+        {key:'content', label:'İçerik Analizi', color:'var(--purple)'},
+        {key:'statistical', label:'İstatistiksel', color:'var(--blue)'},
+        {key:'reflog', label:'Reflog Forensik', color:'var(--red)'},
+    ];
+    let sbHTML = '';
+    layers.forEach(l => {
+        const val = o.breakdown[l.key] || 0;
+        const w = Math.min(100, Math.abs(val) * 2);
+        sbHTML += `<div class="score-bar">
+            <div class="score-bar-label"><span>${l.label}</span><span>${val > 0 ? '+' : ''}${val}</span></div>
+            <div class="score-bar-track"><div class="score-bar-fill" style="width:${w}%;background:${l.color}"></div></div>
+        </div>`;
+    });
+    document.getElementById('scoreBreakdown').innerHTML = sbHTML;
+
+    // Findings
+    let fHTML = '';
+    d.all_findings.forEach(f => { fHTML += `<div class="finding">${f}</div>`; });
+    if (!d.all_findings.length) fHTML = '<p style="color:var(--text2)">Bulgu yok.</p>';
+    document.getElementById('findings').innerHTML = fHTML;
+
+    // Hour chart
+    const hd = d.layers.statistical.hour_histogram || {};
+    const maxH = Math.max(1, ...Object.values(hd));
+    let hHTML = '';
+    for (let i = 0; i < 24; i++) {
+        const v = hd[String(i)] || 0;
+        const pct = (v / maxH) * 100;
+        hHTML += `<div class="bar-col"><div class="bar" style="height:${pct}%" title="${v}"></div><div class="bar-label">${i}</div></div>`;
+    }
+    document.getElementById('hourChart').innerHTML = hHTML;
+
+    // Day chart
+    const dd = d.layers.statistical.weekday_histogram || {};
+    const maxD = Math.max(1, ...Object.values(dd));
+    let dHTML = '';
+    const dayShort = ['Pzt','Sal','Çar','Per','Cum','Cmt','Paz'];
+    const dayFull = ['Pazartesi','Salı','Çarşamba','Perşembe','Cuma','Cumartesi','Pazar'];
+    dayFull.forEach((day, i) => {
+        const v = dd[day] || 0;
+        const pct = (v / maxD) * 100;
+        dHTML += `<div class="bar-col"><div class="bar" style="height:${pct}%" title="${v}"></div><div class="bar-label">${dayShort[i]}</div></div>`;
+    });
+    document.getElementById('dayChart').innerHTML = dHTML;
+
+    // Interval stats
+    const iv = d.layers.timestamp.interval_stats || {};
+    if (iv.mean_days !== undefined) {
+        const cvColor = iv.cv < 0.3 ? 'var(--red)' : iv.cv < 0.5 ? 'var(--yellow)' : 'var(--green)';
+        document.getElementById('intervalStats').innerHTML = `
+            <div class="grid-2" style="gap:12px">
+                <div style="padding:16px;background:var(--surface2);border-radius:8px;text-align:center">
+                    <div style="font-size:2rem;font-weight:700">${iv.mean_days}</div><div style="color:var(--text2);font-size:13px">Ortalama Aralık (gün)</div>
+                </div>
+                <div style="padding:16px;background:var(--surface2);border-radius:8px;text-align:center">
+                    <div style="font-size:2rem;font-weight:700;color:${cvColor}">${iv.cv}</div><div style="color:var(--text2);font-size:13px">CV (Değişkenlik)</div>
+                </div>
+                <div style="padding:16px;background:var(--surface2);border-radius:8px;text-align:center">
+                    <div style="font-size:2rem;font-weight:700">${iv.min_days}</div><div style="color:var(--text2);font-size:13px">Min Aralık (gün)</div>
+                </div>
+                <div style="padding:16px;background:var(--surface2);border-radius:8px;text-align:center">
+                    <div style="font-size:2rem;font-weight:700">${iv.max_days}</div><div style="color:var(--text2);font-size:13px">Max Aralık (gün)</div>
+                </div>
+            </div>`;
+    } else {
+        document.getElementById('intervalStats').innerHTML = '<p style="color:var(--text2)">Yetersiz commit.</p>';
+    }
+
+    // Commit table
+    document.getElementById('commitCount').textContent = d.commits.length;
+    let tHTML = '';
+    d.commits.forEach(c => {
+        const diffH = (c.ad_cd_diff_seconds / 3600).toFixed(1);
+        const diffClass = c.ad_cd_diff_seconds > 3600 ? 'color:var(--red)' : 'color:var(--green)';
+        const gpgIcon = c.gpg_status === 'G' ? '✅' : c.gpg_status === 'N' ? '❌' : '⚠️';
+        const flags = c.flags.map(f => `<span class="flag-tag">${f}</span>`).join('');
+        tHTML += `<tr>
+            <td>${c.short_hash}</td>
+            <td style="white-space:nowrap">${c.author_date.slice(0,10)}</td>
+            <td style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c.subject}</td>
+            <td style="${diffClass}">${diffH}h</td>
+            <td>${gpgIcon}</td>
+            <td>+${c.insertions} -${c.deletions}</td>
+            <td>${flags || '-'}</td>
+        </tr>`;
+    });
+    document.getElementById('commitTable').innerHTML = tHTML;
+
+    // Reflog
+    const rl = d.layers.reflog;
+    let rHTML = '';
+    if (rl.bulk_creation_detected) {
+        rHTML += '<div class="finding" style="border-left-color:var(--red)">🔴 TOPLU ÜRETİM TESPİT EDİLDİ</div>';
+    }
+    if (rl.object_timestamps && rl.object_timestamps.total_objects) {
+        const ot = rl.object_timestamps;
+        rHTML += `<div class="finding">📂 ${ot.total_objects} git objesi | Süre: ${ot.span_seconds}s | ${ot.earliest.slice(0,19)} → ${ot.latest.slice(0,19)}</div>`;
+    }
+    if (rl.reflog_entries.length) {
+        rHTML += `<div style="margin-top:12px;max-height:200px;overflow-y:auto"><table><thead><tr><th>Ref</th><th>İşlem</th><th>Tarih</th></tr></thead><tbody>`;
+        rl.reflog_entries.forEach(e => { rHTML += `<tr><td>${e.ref}</td><td>${e.action}</td><td style="white-space:nowrap">${e.date}</td></tr>`; });
+        rHTML += '</tbody></table></div>';
+    }
+    if (!rHTML) rHTML = '<p style="color:var(--text2)">Reflog verisi yok.</p>';
+    document.getElementById('reflogInfo').innerHTML = rHTML;
+}
+
+document.getElementById('repoPath').addEventListener('keydown', e => { if (e.key === 'Enter') analyze(); });
+</script>
+</body>
+</html>
