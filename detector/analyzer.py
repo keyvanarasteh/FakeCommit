@@ -402,39 +402,55 @@ def analyze_reflog(repo_path, commits):
         "reflog_entries": [],
         "bulk_creation_detected": False,
         "object_timestamps": [],
+        "fs_vs_claimed": {},
         "score": 0,
         "findings": [],
     }
 
-    # Reflog
-    raw = run_git(repo_path, ["reflog", "--format=%gd|%gs|%ci"])
-    if raw:
+    # --- Method 1: Parse raw .git/logs/HEAD for real Unix timestamps ---
+    logs_path = os.path.join(repo_path, ".git", "logs", "HEAD")
+    if os.path.exists(logs_path):
+        real_timestamps = []
         entries = []
-        reflog_dates = []
-        for line in raw.split("\n"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                entries.append({
-                    "ref": parts[0],
-                    "action": parts[1],
-                    "date": parts[2],
-                })
-                try:
-                    dt = datetime.fromisoformat(parts[2].strip())
-                    reflog_dates.append(dt)
-                except ValueError:
-                    pass
+        try:
+            with open(logs_path, "r") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    # Format: old_hash new_hash author <email> unix_timestamp tz\taction
+                    parts = line.split("\t", 1)
+                    if len(parts) >= 2:
+                        meta = parts[0]
+                        action = parts[1]
+                        # Extract unix timestamp from meta
+                        m = re.search(r'(\d{10,})\s+[+-]\d{4}$', meta)
+                        if m:
+                            ts = int(m.group(1))
+                            real_timestamps.append(ts)
+                            dt = datetime.fromtimestamp(ts)
+                            entries.append({
+                                "ref": f"HEAD@{{{len(entries)}}}",
+                                "action": action,
+                                "date": dt.isoformat(),
+                            })
+        except Exception:
+            pass
 
-        results["reflog_entries"] = entries[:30]  # Limit
+        results["reflog_entries"] = entries[:30]
 
-        # Check if all reflog entries are within a short window
-        if len(reflog_dates) > 3:
-            span = (max(reflog_dates) - min(reflog_dates)).total_seconds()
-            if span < 300:  # All within 5 minutes
+        if len(real_timestamps) > 3:
+            span = max(real_timestamps) - min(real_timestamps)
+            claimed_span = 0
+            if commits:
+                claimed_span = abs((commits[-1].author_date - commits[0].author_date).total_seconds())
+
+            # If all reflog entries are within a short window
+            if span < 600:  # All within 10 minutes
                 results["bulk_creation_detected"] = True
                 results["score"] += 40
                 results["findings"].append(
-                    f"🔴 Reflog: Tüm {len(reflog_dates)} işlem {int(span)} saniye içinde — TOPLU ÜRETİM"
+                    f"🔴 Reflog: Tüm {len(real_timestamps)} işlem {int(span)} saniye içinde — TOPLU ÜRETİM"
                 )
             elif span < 3600:  # Within 1 hour
                 results["bulk_creation_detected"] = True
@@ -442,15 +458,38 @@ def analyze_reflog(repo_path, commits):
                 results["findings"].append(
                     f"🔴 Reflog: Tüm işlemler {int(span/60)} dakika içinde"
                 )
-    else:
-        results["findings"].append("⚠️ Reflog verisi bulunamadı (remote clone veya süresi dolmuş)")
 
-    # Check .git/objects filesystem timestamps
+            # Compare real span vs claimed span
+            if claimed_span > 0 and span > 0:
+                ratio = claimed_span / span
+                if ratio > 100:  # Claimed 100x more time than actual
+                    results["score"] += 35
+                    results["findings"].append(
+                        f"🔴 Reflog/Claimed oranı: Gerçek süre {int(span)}s, iddia edilen süre {int(claimed_span/86400)} gün — {int(ratio)}x fark"
+                    )
+                elif ratio > 10:
+                    results["score"] += 20
+                    results["findings"].append(
+                        f"🟡 Reflog/Claimed oranı: {int(ratio)}x fark"
+                    )
+    else:
+        # Fallback: use git reflog command  
+        raw = run_git(repo_path, ["reflog", "--format=%gd|%gs|%ci"])
+        if raw:
+            entries = []
+            for line in raw.split("\n"):
+                parts = line.split("|")
+                if len(parts) >= 3:
+                    entries.append({"ref": parts[0], "action": parts[1], "date": parts[2]})
+            results["reflog_entries"] = entries[:30]
+        else:
+            results["findings"].append("⚠️ Reflog verisi bulunamadı (remote clone veya süresi dolmuş)")
+
+    # --- Method 2: .git/objects filesystem timestamps ---
     objects_path = os.path.join(repo_path, ".git", "objects")
     if os.path.exists(objects_path):
         timestamps = []
         for root, dirs, files in os.walk(objects_path):
-            # Skip pack and info dirs for loose objects
             if "pack" in root or "info" in root:
                 continue
             for f in files:
@@ -473,11 +512,32 @@ def analyze_reflog(repo_path, commits):
                 "total_objects": len(timestamps),
             }
 
-            if span < 300 and len(timestamps) > 5:
-                results["findings"].append(
-                    f"🔴 Git objeleri {int(span)} saniye içinde oluşturulmuş — dosya sistemi kanıtı"
-                )
-                results["score"] += 30
+            # Compare object creation dates vs claimed commit date range
+            if commits:
+                claimed_first = commits[0].author_date.timestamp()
+                claimed_last = commits[-1].author_date.timestamp()
+                claimed_span = claimed_last - claimed_first
+
+                # Are all objects created AFTER the earliest claimed commit date?
+                all_after = all(t > claimed_first + 86400 for t in timestamps)
+                # Are all objects created within a narrow window relative to claimed span?
+                if claimed_span > 86400 and span < 3600:  # Claims days+ but objects in <1hr
+                    results["score"] += 35
+                    results["findings"].append(
+                        f"🔴 Dosya sistemi: Commit'ler {int(claimed_span/86400)} günlük süreç iddia ediyor "
+                        f"ama tüm objeler {int(span)} saniye içinde oluşturulmuş"
+                    )
+                    results["fs_vs_claimed"] = {
+                        "claimed_span_days": round(claimed_span / 86400, 1),
+                        "actual_span_seconds": int(span),
+                        "mismatch": True,
+                    }
+
+                if all_after and claimed_span > 86400 * 7:
+                    results["findings"].append(
+                        f"🔴 Tüm git objeleri, ilk commit'in iddia ettiği tarihten sonra oluşturulmuş"
+                    )
+                    results["score"] += 20
 
     return results
 
